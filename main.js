@@ -263,20 +263,30 @@ ipcMain.handle('save-api-keys', (_event, keys) => {
   saveConfig(patch);
   return list;
 });
+function loginItemOptions(extra = {}) {
+  // Packaged: execPath is the real app exe — just pass --hidden.
+  // Unpackaged: execPath is node_modules/electron/dist/electron.exe, which
+  // needs the app path as the first arg to know what to load.
+  if (app.isPackaged) {
+    return { args: ['--hidden'], ...extra };
+  }
+  return {
+    path: process.execPath,
+    args: [path.resolve(__dirname), '--hidden'],
+    ...extra,
+  };
+}
 ipcMain.handle('get-auto-launch', () => {
   try {
-    return !!app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin;
+    return !!app.getLoginItemSettings(loginItemOptions()).openAtLogin;
   } catch {
     return false;
   }
 });
 ipcMain.handle('set-auto-launch', (_event, enabled) => {
   try {
-    app.setLoginItemSettings({
-      openAtLogin: !!enabled,
-      args: ['--hidden'],
-    });
-    return !!app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin;
+    app.setLoginItemSettings(loginItemOptions({ openAtLogin: !!enabled }));
+    return !!app.getLoginItemSettings(loginItemOptions()).openAtLogin;
   } catch {
     return false;
   }
