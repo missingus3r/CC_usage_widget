@@ -243,12 +243,15 @@ autoLaunchCheckbox.addEventListener('change', async () => {
 function parseResetDate(resetStr) {
   const now = new Date();
 
-  const timeMatch = resetStr.match(/(\d{1,2})\s*(am|pm)/i);
+  const timeMatch = resetStr.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
   let hour = 0;
+  let minute = 0;
   if (timeMatch) {
     hour = parseInt(timeMatch[1]);
-    if (timeMatch[2].toLowerCase() === 'pm' && hour !== 12) hour += 12;
-    if (timeMatch[2].toLowerCase() === 'am' && hour === 12) hour = 0;
+    minute = timeMatch[2] ? parseInt(timeMatch[2]) : 0;
+    const ampm = timeMatch[3].toLowerCase();
+    if (ampm === 'pm' && hour !== 12) hour += 12;
+    if (ampm === 'am' && hour === 12) hour = 0;
   }
 
   const months = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
@@ -258,12 +261,12 @@ function parseResetDate(resetStr) {
   if (dateMatch) {
     const month = months[dateMatch[1].toLowerCase()];
     const day = parseInt(dateMatch[2]);
-    target = new Date(now.getFullYear(), month, day, hour, 0, 0);
+    target = new Date(now.getFullYear(), month, day, hour, minute, 0);
     if (target < now && (now - target) > 180 * 24 * 3600 * 1000) {
       target.setFullYear(target.getFullYear() + 1);
     }
   } else {
-    target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, 0, 0);
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0);
     if (target <= now) target.setDate(target.getDate() + 1);
   }
 
