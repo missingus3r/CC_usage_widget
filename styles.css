@@ -381,6 +381,33 @@ html, body {
 }
 .spark-today .spark-label { color: #facc15; font-weight: 600; }
 
+/* ── API cost estimate ───────────────────────── */
+.api-cost {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  color: #71717a;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.2px;
+}
+
+.api-cost-value {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.api-cost-suffix {
+  color: #52525b;
+  margin-left: 4px;
+}
+
+.api-cost-sep {
+  color: #3f3f46;
+  margin: 0 4px;
+}
+
 /* ── Divider ──────────────────────────────────── */
 .divider {
   height: 1px;

@@ -1,5 +1,22 @@
 {
   "refreshMinutes": 15,
   "elevenLabsApiKey": "",
-  "apiKeys": []
+  "apiKeys": [],
+  "pricing": {
+    "claude": {
+      "perMillionInput": 3,
+      "perMillionOutput": 15,
+      "perMillionCacheRead": 0.30,
+      "perMillionCacheCreate": 3.75
+    },
+    "planWeeklyEquivalent": {
+      "Pro": 80,
+      "MAX 5x": 400,
+      "MAX 20x": 1500,
+      "Plus": 50,
+      "Pro+": 200,
+      "Business": 200,
+      "Enterprise": 500
+    }
+  }
 }

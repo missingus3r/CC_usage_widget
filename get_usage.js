@@ -4,6 +4,7 @@ const fs = require('fs');
 const https = require('https');
 const { execSync } = require('child_process');
 const { loadConfig } = require('./config');
+const { readLocalUsage } = require('./localUsage');
 
 let pty;
 try {
@@ -65,12 +66,15 @@ const CONFIG = loadConfig();
 let usageData = null;    // parsed data from last fetch (Claude)
 let codexData = null;    // parsed data from last fetch (Codex)
 let elevenData = null;   // parsed data from last fetch (ElevenLabs)
+let localUsage = null;   // local token totals (today/week) from ~/.claude/projects
 let lastFetch = null;    // Date of last successful fetch
 let fetching = false;
 const REFRESH_MS = CONFIG.refreshMinutes * 60 * 1000;
 const ELEVEN_KEY = (process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_API_KEY.trim())
   || (typeof CONFIG.elevenLabsApiKey === 'string' ? CONFIG.elevenLabsApiKey.trim() : '')
   || null;
+const PRICING = CONFIG.pricing || {};
+const CLAUDE_PLAN = 'MAX 5x';
 
 // ── ANSI helpers ───────────────────────────────────────────────
 // Alternate screen buffer keeps live re-renders out of the main scrollback.
@@ -107,6 +111,46 @@ function makeBar(pct, width = 30) {
   if (pct >= 75) color = RED;
   else if (pct >= 50) color = YEL;
   return `${color}${'█'.repeat(filled)}${DIM}${'░'.repeat(empty)}${RST} ${pct}%`;
+}
+
+// ── Number / cost formatters ───────────────────────────────────
+function fmtNum(n) {
+  if (n == null || !isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (abs >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (abs >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return String(n);
+}
+
+function fmtUSD(n) {
+  if (n == null || !isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1000) return `$${n.toFixed(0)}`;
+  if (abs >= 100)  return `$${n.toFixed(1)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+function localApiCost(t) {
+  if (!t) return 0;
+  const p = (PRICING.claude) || {};
+  const pIn  = p.perMillionInput       ?? 3;
+  const pOut = p.perMillionOutput      ?? 15;
+  const pCR  = p.perMillionCacheRead   ?? 0.30;
+  const pCC  = p.perMillionCacheCreate ?? 3.75;
+  return (
+    (t.input || 0)       * pIn  +
+    (t.output || 0)      * pOut +
+    (t.cacheRead || 0)   * pCR  +
+    (t.cacheCreate || 0) * pCC
+  ) / 1e6;
+}
+
+function planWeeklyCost(plan, pct) {
+  if (!plan || pct == null) return null;
+  const eq = (PRICING.planWeeklyEquivalent || {})[plan];
+  if (eq == null) return null;
+  return (pct / 100) * eq;
 }
 
 
@@ -396,7 +440,7 @@ function render({ loading = false } = {}) {
     lines.push(sep);
   } else {
     if (usageData) {
-      lines.push(`${BOLD}${CYAN}  Claude${RST}`);
+      lines.push(`${BOLD}${CYAN}  Claude${RST} ${DIM}· ${CLAUDE_PLAN}${RST}`);
       lines.push('');
 
       if (usageData.session) {
@@ -440,6 +484,14 @@ function render({ loading = false } = {}) {
         lines.push(`  ${YEL}⚡ ${usageData.insight}${RST}`);
         lines.push('');
       }
+
+      if (usageData.weekAll) {
+        const cost = planWeeklyCost(CLAUDE_PLAN, usageData.weekAll.pct);
+        if (cost != null) {
+          lines.push(`  ${DIM}≈${RST} ${BOLD}${YEL}${fmtUSD(cost)}${RST} ${DIM}in API · this week${RST}`);
+          lines.push('');
+        }
+      }
     }
 
     if (codexData) {
@@ -466,6 +518,13 @@ function render({ loading = false } = {}) {
         lines.push(`  ${makeBar(d.pct)}`);
         lines.push(`  ${DIM}Resets in:${RST} ${BOLD}${cd}${RST}`);
         lines.push('');
+
+        const codexPlan = codexData.account?.plan;
+        const cost = planWeeklyCost(codexPlan, d.pct);
+        if (cost != null) {
+          lines.push(`  ${DIM}≈${RST} ${BOLD}${YEL}${fmtUSD(cost)}${RST} ${DIM}in API · this week${RST}`);
+          lines.push('');
+        }
       }
     }
 
@@ -495,6 +554,31 @@ function render({ loading = false } = {}) {
       }
     }
 
+    if (localUsage) {
+      lines.push(sep);
+      lines.push(`${BOLD}${CYAN}  Local Tokens${RST}`);
+      lines.push('');
+
+      const tokenTotal = (t) => (t.input || 0) + (t.output || 0) + (t.cacheRead || 0) + (t.cacheCreate || 0);
+
+      const renderRow = (label, t) => {
+        const total = tokenTotal(t);
+        const cache = (t.cacheRead || 0) + (t.cacheCreate || 0);
+        lines.push(`${BOLD}  ${label}${RST} ${DIM}·${RST} ${BOLD}${fmtNum(total)}${RST} ${DIM}tokens · ${t.messages || 0} msgs${RST}`);
+        lines.push(`  ${DIM}In ${RST}${fmtNum(t.input || 0)}  ${DIM}Out ${RST}${fmtNum(t.output || 0)}  ${DIM}Cache ${RST}${fmtNum(cache)}`);
+      };
+
+      renderRow('Today',  localUsage.today);
+      lines.push('');
+      renderRow('7 days', localUsage.week);
+      lines.push('');
+
+      const todayCost = localApiCost(localUsage.today);
+      const weekCost  = localApiCost(localUsage.week);
+      lines.push(`  ${DIM}≈${RST} ${BOLD}${YEL}${fmtUSD(todayCost)}${RST} ${DIM}today · ${RST}${BOLD}${YEL}${fmtUSD(weekCost)}${RST} ${DIM}7d · API${RST}`);
+      lines.push('');
+    }
+
     lines.push(sep);
 
     if (lastFetch) {
@@ -515,15 +599,17 @@ function render({ loading = false } = {}) {
 // flag, so we don't add a refresh-level guard here (it would clobber that flag
 // before fetchUsage runs and cause it to bail out immediately).
 async function refresh() {
-  const [data, codex, eleven] = await Promise.all([
+  const [data, codex, eleven, local] = await Promise.all([
     fetchUsage(),
     fetchCodexUsage(),
     fetchElevenUsage(),
+    readLocalUsage().catch(() => null),
   ]);
   if (data) usageData = data;
   if (codex) codexData = codex;
   if (eleven) elevenData = eleven;
-  if (data || codex || eleven) lastFetch = new Date();
+  if (local) localUsage = local;
+  if (data || codex || eleven || local) lastFetch = new Date();
 }
 
 async function main() {

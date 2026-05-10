@@ -6,6 +6,24 @@ let localUsage = null;
 let lastFetch = null;
 let nextFetchAt = null;
 let REFRESH_MS = 15 * 60 * 1000; // overwritten from config at startup
+let pricing = {
+  claude: {
+    perMillionInput: 3,
+    perMillionOutput: 15,
+    perMillionCacheRead: 0.30,
+    perMillionCacheCreate: 3.75,
+  },
+  planWeeklyEquivalent: {
+    'Pro': 80,
+    'MAX 5x': 400,
+    'MAX 20x': 1500,
+    'Plus': 50,
+    'Pro+': 200,
+    'Business': 200,
+    'Enterprise': 500,
+  },
+};
+const CLAUDE_PLAN = 'MAX 5x';
 const RETRY_MS = 60 * 1000;       // when a fetch fails but we already have data
 const INITIAL_RETRY_MS = 10 * 1000; // when we have no data yet
 let tickInterval = null;
@@ -240,8 +258,12 @@ autoLaunchCheckbox.addEventListener('change', async () => {
 });
 
 // ── Reset date parser ──────────────────────────────────────────
-function parseResetDate(resetStr) {
-  const now = new Date();
+// `referenceTime` anchors "next occurrence" math to when the data was
+// fetched, not to the wall clock at tick time. Without this, a string
+// like "Resets 10am" would silently roll forward to tomorrow once 10am
+// passes, making the countdown jump to ~23h instead of crossing zero.
+function parseResetDate(resetStr, referenceTime) {
+  const now = referenceTime || new Date();
 
   const timeMatch = resetStr.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
   let hour = 0;
@@ -281,8 +303,8 @@ function parseResetDate(resetStr) {
 
 // Codex /status prints resets in local time, with formats like
 // "23:51" or "18:51 on 28 Apr".
-function parseCodexResetDate(resetStr) {
-  const now = new Date();
+function parseCodexResetDate(resetStr, referenceTime) {
+  const now = referenceTime || new Date();
 
   const timeMatch = resetStr.match(/(\d{1,2}):(\d{2})/);
   let hour = 0, minute = 0;
@@ -307,6 +329,16 @@ function parseCodexResetDate(resetStr) {
     if (target <= now) target.setDate(target.getDate() + 1);
   }
   return target;
+}
+
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+
+function attachResetDates(data, parser, sections, fetchedAt) {
+  if (!data) return;
+  for (const k of sections) {
+    const s = data[k];
+    if (s && s.resets) s.resetAt = parser(s.resets, fetchedAt);
+  }
 }
 
 // ── Countdown formatter ────────────────────────────────────────
@@ -346,6 +378,34 @@ function fmtNum(n) {
   if (abs >= 1e6) return (n / 1e6).toFixed(2) + 'M';
   if (abs >= 1e3) return (n / 1e3).toFixed(1) + 'K';
   return String(n);
+}
+
+// ── USD formatter ──────────────────────────────────────────────
+function fmtUSD(n) {
+  if (n == null || !isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1000) return `$${n.toFixed(0)}`;
+  if (abs >= 100)  return `$${n.toFixed(1)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+// ── Cost helpers ───────────────────────────────────────────────
+function localApiCost(t) {
+  if (!t) return 0;
+  const p = pricing.claude;
+  return (
+    (t.input || 0)       * p.perMillionInput +
+    (t.output || 0)      * p.perMillionOutput +
+    (t.cacheRead || 0)   * p.perMillionCacheRead +
+    (t.cacheCreate || 0) * p.perMillionCacheCreate
+  ) / 1e6;
+}
+
+function planWeeklyCost(plan, pct) {
+  if (!plan || pct == null) return null;
+  const eq = pricing.planWeeklyEquivalent[plan];
+  if (eq == null) return null;
+  return (pct / 100) * eq;
 }
 
 // ── Build sections HTML (static parts) ─────────────────────────
@@ -417,6 +477,18 @@ function buildSections() {
     html += `<div class="divider"></div>`;
     html += `<div class="insight"><span>⚡</span><span>${usageData.insight}</span></div>`;
   }
+
+  if (usageData.weekAll) {
+    const weekCost = planWeeklyCost(CLAUDE_PLAN, usageData.weekAll.pct);
+    const eq = pricing.planWeeklyEquivalent[CLAUDE_PLAN];
+    if (weekCost != null) {
+      html += `
+        <div class="api-cost" title="Estimated API equivalent for ${usageData.weekAll.pct}% of the ${CLAUDE_PLAN} weekly plan (≈ ${fmtUSD(eq)}/wk).">
+          ≈ <span class="api-cost-value">${fmtUSD(weekCost)}</span>
+          <span class="api-cost-suffix">in API · this week</span>
+        </div>`;
+    }
+  }
   } // end Claude block
 
   if (codexData) {
@@ -452,6 +524,17 @@ function buildSections() {
             Resets in <span class="countdown-value" id="cd-codex-week">—</span>
           </div>
         </div>`;
+
+      const codexPlan = codexData.account?.plan;
+      const weekCost = planWeeklyCost(codexPlan, p);
+      const eq = codexPlan ? pricing.planWeeklyEquivalent[codexPlan] : null;
+      if (weekCost != null) {
+        html += `
+          <div class="api-cost" title="Estimated API equivalent for ${p}% of the ${codexPlan} weekly plan (≈ ${fmtUSD(eq)}/wk).">
+            ≈ <span class="api-cost-value">${fmtUSD(weekCost)}</span>
+            <span class="api-cost-suffix">in API · this week</span>
+          </div>`;
+      }
     }
   }
 
@@ -549,6 +632,9 @@ function buildSections() {
         </div>`;
     };
 
+    const todayCost = localApiCost(localUsage.today);
+    const weekCost  = localApiCost(localUsage.week);
+
     if (usageData || codexData || elevenData) html += `<div class="divider"></div>`;
     html += `
       <div class="section local-section">
@@ -558,6 +644,12 @@ function buildSections() {
         ${row('Today', localUsage.today)}
         ${row('7 days', localUsage.week)}
         ${sparkline()}
+        <div class="api-cost" title="Estimated API cost for these tokens at Sonnet list pricing.">
+          Today ≈ <span class="api-cost-value">${fmtUSD(todayCost)}</span>
+          <span class="api-cost-sep">·</span>
+          7d ≈ <span class="api-cost-value">${fmtUSD(weekCost)}</span>
+          <span class="api-cost-suffix">API</span>
+        </div>
       </div>`;
   }
 
@@ -570,44 +662,34 @@ function tick() {
   const now = new Date();
   let forceRefresh = false;
 
-  const updateSection = (section, elId) => {
-    const d = usageData?.[section];
-    if (!d || !d.resets) return;
+  // `rolling5h` sections (Claude Current Session, Codex 5h limit) snap to a
+  // fresh 5-hour placeholder when the original reset passes, so the UI matches
+  // the new window Claude/Codex actually opens until the next fetch confirms it.
+  const updateSection = (prefix, data, section, elId, rolling5h) => {
+    const d = data?.[section];
+    if (!d || !d.resetAt) return;
     const el = document.getElementById(elId);
     if (!el) return;
-    const remaining = parseResetDate(d.resets) - now;
-    el.textContent = fmtCountdown(remaining);
+    let remaining = d.resetAt.getTime() - now.getTime();
     if (remaining <= 0) {
-      const key = `${section}:${d.resets}`;
+      const key = `${prefix}:${section}:${d.resetAt.getTime()}`;
       if (!firedResets.has(key)) {
         firedResets.add(key);
         forceRefresh = true;
+        if (rolling5h) {
+          d.resetAt = new Date(now.getTime() + FIVE_HOURS_MS);
+          remaining = FIVE_HOURS_MS;
+        }
       }
     }
+    el.textContent = fmtCountdown(Math.max(0, remaining));
   };
 
-  updateSection('session', 'cd-session');
-  updateSection('weekAll', 'cd-week');
-  updateSection('extra', 'cd-extra');
-
-  const updateCodexSection = (section, elId) => {
-    const d = codexData?.[section];
-    if (!d || !d.resets) return;
-    const el = document.getElementById(elId);
-    if (!el) return;
-    const remaining = parseCodexResetDate(d.resets) - now;
-    el.textContent = fmtCountdown(remaining);
-    if (remaining <= 0) {
-      const key = `codex:${section}:${d.resets}`;
-      if (!firedResets.has(key)) {
-        firedResets.add(key);
-        forceRefresh = true;
-      }
-    }
-  };
-
-  updateCodexSection('session5h', 'cd-codex-5h');
-  updateCodexSection('weekly', 'cd-codex-week');
+  updateSection('claude', usageData, 'session', 'cd-session', true);
+  updateSection('claude', usageData, 'weekAll', 'cd-week', false);
+  updateSection('claude', usageData, 'extra', 'cd-extra', false);
+  updateSection('codex', codexData, 'session5h', 'cd-codex-5h', true);
+  updateSection('codex', codexData, 'weekly', 'cd-codex-week', false);
 
   if (elevenData?.resetUnix) {
     const el = document.getElementById('cd-eleven');
@@ -672,9 +754,12 @@ async function doFetch() {
     fetching = false;
   }
 
+  const fetchedAt = new Date();
+
   if (local) localUsage = local;
   if (codex) {
     codexData = codex;
+    attachResetDates(codex, parseCodexResetDate, ['session5h', 'weekly'], fetchedAt);
     window.api.sendCodexUsage(codex);
   }
   if (eleven && !eleven.error) {
@@ -686,6 +771,7 @@ async function doFetch() {
 
   if (data) {
     usageData = data;
+    attachResetDates(data, parseResetDate, ['session', 'weekAll', 'extra'], fetchedAt);
     window.api.sendUsage(data);
   }
 
@@ -713,6 +799,17 @@ async function doFetch() {
   try {
     const cfg = await window.api.getConfig();
     if (cfg?.refreshMinutes > 0) REFRESH_MS = cfg.refreshMinutes * 60 * 1000;
+    if (cfg?.pricing) {
+      if (cfg.pricing.claude) {
+        pricing.claude = { ...pricing.claude, ...cfg.pricing.claude };
+      }
+      if (cfg.pricing.planWeeklyEquivalent) {
+        pricing.planWeeklyEquivalent = {
+          ...pricing.planWeeklyEquivalent,
+          ...cfg.pricing.planWeeklyEquivalent,
+        };
+      }
+    }
   } catch {}
   window.api.onRefresh(() => doFetch());
   adjustWindowSize();
